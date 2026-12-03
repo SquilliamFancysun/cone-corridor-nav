@@ -216,7 +216,7 @@ split survived the change anyway.
 ### At a desk, no hardware
 
 ```bash
-python -m pytest                # 741 passed, 2 skipped
+python -m pytest                # 752 passed, 2 skipped
 python -m pytest sim            # 76 passed, 3 known failures
 
 # replay a track through the real navigation code

@@ -1,4 +1,4 @@
-"""Live Foxglove view of the LD06 lidar, with gamepad-triggered recording.
+"""Live Foxglove view of an LDRobot lidar, with gamepad-triggered recording.
 
 Runs on the car in its own pane, alongside DonkeyCar driving by wire — the
 lidar is not the camera, so nothing here contends with capture_cones.py and all
@@ -16,6 +16,11 @@ what cone_perception/clustering.py consumes.
 
 Only one process may hold the serial port. Do not run the container's lidar
 driver at the same time as this.
+
+The LD06 is the default. The v2 car's STL-27L speaks the same packets at four
+times the baud, and on a bench there is no gamepad and nothing worth recording:
+
+    python lidar_view.py --lidar stl27l --view-only --port /dev/cu.usbserial-0001
 """
 
 import argparse
@@ -40,8 +45,42 @@ except ImportError:  # pragma: no cover - joystick.py ships beside this file
 # joins the bus. See docs/hardware-baseline.md.
 DEFAULT_PORT = ("/dev/serial/by-id/"
                 "usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0")
-BAUD = 230400
-DEFAULT_BINS = 450  # ~0.8 deg, close to the sensor's own angular resolution
+# The LDRobot units this tool has met. Both put the same 47-byte packet on the
+# wire, so ld06.py decodes either; what differs is the baud, how many points a
+# revolution holds, and what a silent port usually means. The STL-27L figures
+# are the 2026-12-02 bench measurement: packets decode at 921600 and at nothing
+# slower, ~84.6 KB/s, 2160-2172 points a revolution at 9.95 Hz.
+LIDARS = {
+    "ld06": {
+        "name": "LDRobot LD06",
+        "baud": 230400,
+        "bins": 450,  # ~0.8 deg, close to the sensor's own angular resolution
+        "min_bytes_per_s": 15000,
+        "nominal": "~19 KB/s",
+        "baseline": "docs/hardware-baseline.md",
+        "silent": ("  Not a single byte arrived. The LD06 is powered but not "
+                   "talking — suspect a\n  charge-only micro-USB cable, which "
+                   "spins the motor and lights both LEDs\n  while carrying no "
+                   "data. Test the cable on a phone or USB stick."),
+    },
+    "stl27l": {
+        "name": "LDRobot STL-27L",
+        "baud": 921600,
+        "bins": 2160,  # 0.167 deg, one bin per point
+        "min_bytes_per_s": 67000,
+        "nominal": "~85 KB/s",
+        "baseline": "the STL-27L bench figures in docs/v2-setup.md",
+        # Its adapter is a bare USB-to-TTL board on loose leads, so the failure
+        # is a wiring one: the board's pins are named from its own side.
+        "silent": ("  Not a single byte arrived. If the motor is spinning, "
+                   "power is fine and the\n  data lead is on the wrong pin: the "
+                   "lidar's Tx goes to the adapter's RXD,\n  not TXD. The "
+                   "fourth lead is PWM, a speed input that carries no data."),
+    },
+}
+# The v1 drive tools (fusion_view, drive_corridor, drive_junction) open the
+# LD06 with this, so it stays the LD06's.
+BAUD = LIDARS["ld06"]["baud"]
 
 # Declared rather than left to the SDK's placeholder, so the MCAP is
 # self-describing: /scan_raw is the lossless copy of the scan, and a copy that
@@ -193,9 +232,11 @@ def health(decoder, elapsed, scans, points):
     }
 
 
-def run_selftest(port, seconds):
+def run_selftest(port, seconds, lidar="ld06", baud=None):
     """Three seconds of link stats, then exit. The §3 re-verification check."""
-    handle = open_serial(port, BAUD)
+    preset = LIDARS[lidar]
+    baud = preset["baud"] if baud is None else baud
+    handle = open_serial(port, baud)
     time.sleep(0.3)
     handle.reset_input_buffer()
     decoder, assembler = LD06Decoder(), ScanAssembler()
@@ -224,14 +265,12 @@ def run_selftest(port, seconds):
         # look like a data problem: the motor spins and both LEDs light.
         print("  The port opened but produced no valid packets.")
         if decoder.bytes_in == 0:
-            print("  Not a single byte arrived. The LD06 is powered but not "
-                  "talking — suspect a\n  charge-only micro-USB cable, which "
-                  "spins the motor and lights both LEDs\n  while carrying no "
-                  "data. Test the cable on a phone or USB stick.")
+            print(preset["silent"])
         else:
             print(f"  {decoder.bytes_in} bytes arrived but none decoded "
                   f"({decoder.packets_bad} failed CRC).\n"
-                  f"  Wrong baud, or something else is on this port.")
+                  f"  Wrong baud ({baud}) or wrong --lidar for this unit, or "
+                  f"something else is on this port.")
         return 1
 
     ok = True
@@ -243,11 +282,12 @@ def run_selftest(port, seconds):
         print(f"  warning: {stats['crc_drop_rate'] * 100:.1f}% of packets fail CRC. "
               f"Suspect the cable before the code.")
         ok = False
-    if stats["bytes_per_s"] < 15000:
-        print(f"  warning: {stats['bytes_per_s']} B/s is below the ~19 KB/s baseline.")
+    if stats["bytes_per_s"] < preset["min_bytes_per_s"]:
+        print(f"  warning: {stats['bytes_per_s']} B/s is below the "
+              f"{preset['nominal']} baseline.")
         ok = False
     if ok:
-        print("  matches docs/hardware-baseline.md.")
+        print(f"  matches {preset['baseline']}.")
     return 0 if ok else 1
 
 
@@ -335,7 +375,7 @@ def run_calibration(args):
 
     target_mm = args.cal_range * 1000.0
     tol_mm = args.cal_tolerance * 1000.0
-    handle = open_serial(args.port, BAUD)
+    handle = open_serial(args.port, args.baud)
     time.sleep(0.3)
     handle.reset_input_buffer()
 
@@ -491,12 +531,20 @@ def parse_args(argv=None):
     parser.add_argument("--port", default=DEFAULT_PORT,
                         help="lidar serial device; by-id by default because "
                              "ttyUSB0 is positional and renumbers")
+    parser.add_argument("--lidar", choices=sorted(LIDARS), default="ld06",
+                        help="which LDRobot unit is on the port; sets the baud "
+                             "and the default --bins (default: ld06)")
+    parser.add_argument("--baud", type=int, default=None,
+                        help="serial baud, overriding the --lidar preset")
     parser.add_argument("--host", default="0.0.0.0",
                         help="Foxglove server bind address; the SDK default of "
                              "127.0.0.1 is unreachable from the laptop (default: 0.0.0.0)")
     parser.add_argument("--port-ws", type=int, default=8765, help="Foxglove server port")
-    parser.add_argument("--bins", type=int, default=DEFAULT_BINS,
-                        help=f"angular bins for the drawn scan (default: {DEFAULT_BINS})")
+    # None so the --lidar preset can fill it: 450 bins would throw away four
+    # of every five STL-27L points before they were drawn.
+    parser.add_argument("--bins", type=int, default=None,
+                        help="angular bins for the drawn scan (default: from "
+                             "--lidar, 450 for the LD06 and 2160 for the STL-27L)")
     # Both default to None, not to False/0.0, so "not given" is
     # distinguishable from "deliberately zero" — that is what lets
     # calibration.json fill them in without overriding an explicit flag.
@@ -520,6 +568,9 @@ def parse_args(argv=None):
                              "stops both sensors together (default: 2)")
     parser.add_argument("--no-joystick", action="store_true",
                         help="record immediately without a gamepad; needs --duration")
+    parser.add_argument("--view-only", action="store_true",
+                        help="live view with no gamepad and nothing recorded, "
+                             "for a lidar on a bench; Ctrl+C to finish")
     parser.add_argument("--duration", type=float, default=None,
                         help="stop after this many seconds of recording")
     parser.add_argument("--no-live", action="store_true",
@@ -551,7 +602,19 @@ def parse_args(argv=None):
     parser.add_argument("--notes", default=None, help="free text into session.json")
     args = parser.parse_args(argv)
 
-    if args.no_joystick and args.duration is None and not (args.selftest or args.calibrate):
+    preset = LIDARS[args.lidar]
+    if args.baud is None:
+        args.baud = preset["baud"]
+    if args.bins is None:
+        args.bins = preset["bins"]
+
+    if args.view_only:
+        if args.no_live:
+            parser.error("--view-only with --no-live would show nothing and record nothing")
+        if args.duration is not None:
+            parser.error("--duration counts recorded seconds, and --view-only records none")
+    if (args.no_joystick and args.duration is None
+            and not (args.selftest or args.calibrate or args.view_only)):
         # Recording without a gamepad has nothing to end it. Calibration ends
         # itself after the last pose, so there it is a normal way to run.
         parser.error("--no-joystick needs --duration (nothing would ever stop it)")
@@ -652,7 +715,7 @@ def main(argv=None):
     args = parse_args(argv)
 
     if args.selftest:
-        return run_selftest(args.port, 3.0)
+        return run_selftest(args.port, 3.0, args.lidar, args.baud)
 
     if args.calibrate:
         return run_calibration(args)
@@ -669,7 +732,7 @@ def main(argv=None):
               "forward; leave --mount-yaw at 0.")
 
     joystick = None
-    if not args.no_joystick:
+    if not (args.no_joystick or args.view_only):
         if Joystick is None:
             raise SystemExit("error: joystick.py not importable; use --no-joystick --duration N")
         try:
@@ -682,6 +745,11 @@ def main(argv=None):
     sinks = Sinks(mount=(args.mount_x, args.mount_y, args.mount_z),
                   mount_yaw=math.radians(args.mount_yaw))
     if not sinks.available:
+        if args.view_only:
+            raise SystemExit(
+                f"error: foxglove-sdk is not available ({sinks.reason}), and the\n"
+                f"       live view is all --view-only does.\n"
+                f"       pip install foxglove-sdk   (needs Python 3.10+)")
         if args.no_jsonl:
             raise SystemExit(
                 f"error: foxglove-sdk is not available ({sinks.reason}), so the MCAP\n"
@@ -692,7 +760,7 @@ def main(argv=None):
         print("      No live view and no MCAP; scans.jsonl still records.")
         print("      pip install foxglove-sdk   (needs Python 3.10+)")
 
-    handle = open_serial(args.port, BAUD)
+    handle = open_serial(args.port, args.baud)
     decoder, assembler = LD06Decoder(), ScanAssembler()
     # Scans carry monotonic time; Foxglove wants wall clock. One offset, taken
     # once, keeps the two consistent across the session.
@@ -700,8 +768,8 @@ def main(argv=None):
 
     meta = {
         "port": args.port,
-        "baud": BAUD,
-        "lidar": "LDRobot LD06",
+        "baud": args.baud,
+        "lidar": LIDARS[args.lidar]["name"],
         "direction": "cw_native",
         "mirrored": args.mirror,
         "angle_offset_deg": args.angle_offset,
@@ -757,7 +825,9 @@ def main(argv=None):
                 recorded_s += time.monotonic() - started_at
             recording = False
 
-        if args.no_joystick:
+        if args.view_only:
+            print("\nView only: nothing is recorded. Ctrl+C to finish.")
+        elif args.no_joystick:
             start()
         else:
             print(f"\nReady. Button {args.record_button} toggles recording. "
@@ -839,6 +909,8 @@ def main(argv=None):
                     print("Open scans.mcap in Foxglove to scrub it.")
                 if not args.no_jsonl:
                     print("scans.jsonl replays with no dependencies installed.")
+            elif args.view_only:
+                print("\nView closed. Nothing was recorded, as asked.")
             else:
                 print("\nNothing recorded.")
                 exit_code = 1
