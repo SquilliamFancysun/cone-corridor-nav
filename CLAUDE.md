@@ -50,7 +50,7 @@ before building on it.
 
 ## Working in the repo
 
-- Tests: `python -m pytest` from the repo root (the README records 741
+- Tests: `python -m pytest` from the repo root (the README records 752
   passed, 2 skipped). `pytest.ini` limits it to `src`, `model/capture` and `analysis`,
   and `conftest.py` puts the packages on the path, so ROS isn't needed; pytest
   and numpy are. The sim runs separately with `python -m pytest sim`, which has

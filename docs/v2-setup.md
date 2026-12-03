@@ -471,8 +471,18 @@ Ordered roughly by when they block work.
       heat over a session, and latency.
 - [ ] **Detector training input.** Webcam strips, raw fisheye, or perspective
       crops cut from either. Fix it before capturing training data.
-- [ ] **STL-27L connection.** Confirm the kit's USB adapter and which rail
-      powers its motor.
+- [ ] **STL-27L connection.** Adapter confirmed on the laptop, 2026-12-02: a
+      bare CP2102 USB-to-TTL board (3V3, TXD, RXD, GND, 5V) on four loose
+      leads, not the LD06's plug-in board. The lidar's Tx goes to RXD; with it
+      on TXD the motor spins and no bytes arrive. 921600 baud, 9.95 Hz, about
+      21,600 points a second (2160 a revolution), 84.6 KB/s, CRC drops under
+      0.1%, with PWM left unconnected. `lidar_view.py --lidar stl27l` reads it
+      (see [`model/capture/README.md`](../model/capture/README.md)). Still
+      open: which rail powers its motor; a locking connector in place of the
+      jumper leads before it goes on the car; whether PWM should be tied to
+      GND when unused, to be checked against LDROBOT's manual; and the port
+      name, since this adapter reports the same USB identity as the LD06's
+      (CP2102, serial `0001`).
 - [ ] **Stack grid.** Whether to bring back interleaved top/bottom grids now
       that through-holes couple the two faces; makerspace acrylic thickness;
       whether Delrin is free.

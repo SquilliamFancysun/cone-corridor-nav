@@ -349,6 +349,41 @@ a Raw Messages panel for `/lidar_status`.
 | `/tf` | `base_link` → `lidar` from the mount flags |
 | `/lidar_status` | Rotation Hz, packets/s, CRC drop rate, live |
 
+### The STL-27L, on a bench
+
+The v2 car's STL-27L sends the LD06's packets at four times the baud and five
+times the points, so the same decoder reads it. `--lidar stl27l` sets 921600
+baud and one bin per point (2160); `--view-only` serves the live view with no
+gamepad and nothing recorded, which is what a sensor on a desk wants.
+
+On a laptop, from `model/capture` (macOS port name shown):
+
+```
+python3 -m venv ~/env-lidar                 # Python 3.10+, for foxglove-sdk
+~/env-lidar/bin/pip install pyserial foxglove-sdk
+export PYTHONPATH=../../src                 # calibrate.py imports cone_perception
+~/env-lidar/bin/python lidar_view.py --lidar stl27l --selftest --port /dev/cu.usbserial-0001
+~/env-lidar/bin/python lidar_view.py --lidar stl27l --view-only --no-calibration \
+    --port /dev/cu.usbserial-0001
+```
+
+Then in Foxglove: **Open connection → Foxglove WebSocket →
+`ws://localhost:8765`**, a 3D panel on `/scan`, and Raw Messages on
+`/lidar_status`. `--no-calibration` because the only `calibration.json` there
+has ever been describes the LD06 on the v1 car; this sensor's bearing sign is
+unmeasured until it has a mount to calibrate on.
+
+Healthy, as measured on 2026-12-02: ~85 KB/s, ~1800 packets/s, 9.95 Hz,
+2160–2172 points a scan, CRC drops under 0.1%. Packets decode at 921600 and at
+nothing slower: at 230400 the bytes arrive and none of them is a packet.
+
+**Wiring.** Its adapter is not the LD06's plug-in board. It is a bare CP2102
+USB-to-TTL board with five pins (3V3, TXD, RXD, GND, 5V) and the lidar's four
+leads go on by hand: 5 V to 5V, ground to GND, and the lidar's Tx to **RXD** —
+the board names its pins from its own side. PWM was left unconnected and the
+unit held its speed; 3V3 stays empty. With the data lead on TXD the motor spins
+and not one byte arrives, and `--selftest` says so.
+
 ### Angle convention — calibrate it, do not reason about it
 
 The one piece of geometry that can be wrong while every number on screen looks
@@ -465,7 +500,10 @@ rotations are non-zero.
 | `--mirror` / `--angle-offset` | from `calibration.json` | Override the measured convention |
 | `--no-calibration` | — | Ignore `calibration.json` entirely |
 | `--mount-x/-y/-z/--mount-yaw` | 0 | Lidar position in `base_link`, metres and degrees |
-| `--bins` | 450 | Angular bins for the drawn scan, ~0.8° |
+| `--lidar` | `ld06` | `ld06` or `stl27l`; sets the baud and the default `--bins` |
+| `--baud` | from `--lidar` | 230400 for the LD06, 921600 for the STL-27L |
+| `--bins` | from `--lidar` | Angular bins for the drawn scan: 450 (~0.8°) or 2160 (0.167°) |
+| `--view-only` | — | Live view only: no gamepad, nothing recorded, Ctrl+C to finish |
 | `--no-joystick --duration N` | — | Record without a gamepad, for smoke tests |
 | `--no-live` | — | Record with no Foxglove server |
 | `--selftest` | — | Link statistics, then exit |
